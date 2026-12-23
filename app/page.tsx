@@ -1,291 +1,161 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ROLES, LEVELS, TYPES, COMPANY_TYPES, SKILLS, STARTERS, POPULAR, QUESTIONS, type Question } from "@/lib/data";
+import { TRACKS, TARGETS, QUESTIONS, SKILLS, LEVELS, type Question, type Track } from "@/lib/data";
 import { scoreAnswer, type Feedback, type Attempt } from "@/lib/logic";
 
-const TABS = [
-  { id: "Practice", icon: "◉" }, { id: "Questions", icon: "≣" }, { id: "Mock", icon: "▶" },
-  { id: "Progress", icon: "↗" }, { id: "Profile", icon: "◎" },
-] as const;
-type Tab = (typeof TABS)[number]["id"];
-const load = <T,>(k: string, fb: T): T => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : fb; } catch { return fb; } };
+type Tab="Practice"|"Questions"|"Mock"|"Progress"|"Profile";
+type Ai={score:number|null;strengths:string[];fixes:string[];improved:string;followUp:string};
+const pick=(pool:Question[],avoid?:string)=>{const p=pool.filter(q=>q.id!==avoid);return p[Math.floor(Math.random()*p.length)]||pool[0];};
+const fmt=(s:number)=>`${Math.floor(s/60)}:${String(s%60).padStart(2,"0")}`;
 
-function Chips({ items, value, onPick }: { items: readonly string[]; value: string; onPick: (v: string) => void }) {
-  const cur = value.split(",").map((x) => x.trim().toLowerCase());
-  return <div className="chips">{items.map((x) => {
-    const on = cur.includes(x.toLowerCase()) || value === x;
-    return <button type="button" key={x} className={on ? "chip on" : "chip"} onClick={() => onPick(x)}>{on ? "✓ " : "＋ "}{x}</button>;
-  })}</div>;
-}
-function Suggest({ value, set, items, placeholder }: { value: string; set: (v: string) => void; items: string[]; placeholder: string }) {
-  const [open, setOpen] = useState(false);
-  const list = items.filter((x) => x.toLowerCase().includes(value.toLowerCase())).slice(0, 8);
-  return <div className="suggest"><input value={value} placeholder={placeholder} onFocus={() => setOpen(true)}
-    onBlur={() => setTimeout(() => setOpen(false), 150)} onChange={(e) => { set(e.target.value); setOpen(true); }} />
-    {open && list.length > 0 && <div className="drop">{list.map((x) =>
-      <button type="button" key={x} onMouseDown={() => { set(x); setOpen(false); }}>⌕ {x}</button>)}</div>}</div>;
-}
-function FeedbackView({ f }: { f: Feedback }) {
-  return <div className="card">
-    <div className="scoreRing" style={{ ["--p" as string]: f.score }}><div><span><b>{f.score}</b><br /><small>/ 100</small></span></div></div>
-    <h3 style={{ textAlign: "center", margin: "12px 0 4px" }}>{f.verdict}</h3>
-    <p className="mut" style={{ textAlign: "center", marginTop: 0 }}>{f.words} words · about {Math.max(15, Math.round(f.words / 2.2))} seconds spoken</p>
-    {f.parts.map((p) => <div className="part" key={p.label}><b>{p.label}</b>
-      <div className="bar"><i style={{ width: `${(p.points / p.max) * 100}%` }} /></div>
-      <span>{p.points}/{p.max}</span><small>{p.note}</small></div>)}
-    <div className="verdict green"><b>What is good</b><ul>{f.strengths.map((s) => <li key={s}>{s}</li>)}</ul></div>
-    <div className="verdict amber"><b>Fix next</b><ul>{f.fixes.map((s) => <li key={s}>{s}</li>)}</ul></div>
-    <div className="verdict violetbox"><b>Stronger structure — fill in your own true example</b>
-      <ol>{f.outline.map((s) => <li key={s}>{s}</li>)}</ol></div>
-  </div>;
-}
+export default function Home(){
+ const[tab,setTab]=useState<Tab>("Practice");
+ const[target,setTarget]=useState(TARGETS[0]);
+ const[track,setTrack]=useState<Track>(TARGETS[0].tracks[0]);
+ const[q,setQ]=useState<Question>(()=>QUESTIONS.find(x=>x.track===TARGETS[0].tracks[0])||QUESTIONS[0]);
+ const[answer,setAnswer]=useState("");const[fb,setFb]=useState<Feedback|null>(null);
+ const[ai,setAi]=useState<Ai|null>(null);const[aiMsg,setAiMsg]=useState("");const[aiBusy,setAiBusy]=useState(false);
+ const[left,setLeft]=useState(q.seconds);const[running,setRunning]=useState(false);const[startedAt,setStartedAt]=useState(0);const[used,setUsed]=useState(0);
+ const[speech,setSpeech]=useState("");const[listening,setListening]=useState(false);const[focused,setFocused]=useState(false);
+ const[attempts,setAttempts]=useState<Attempt[]>([]);
+ const[search,setSearch]=useState("");const[qTrack,setQTrack]=useState<string>("All");
+ const[profile,setProfile]=useState({target:TARGETS[0].name,level:LEVELS[1],skills:[] as string[]});
+ const recRef=useRef<any>(null);
+ useEffect(()=>{try{setAttempts(JSON.parse(localStorage.getItem("if-attempts")||"[]"));const p=JSON.parse(localStorage.getItem("if-profile")||"null");if(p)setProfile(p);}catch{}},[]);
+ useEffect(()=>{if(!running)return;const t=setInterval(()=>setLeft(s=>{if(s<=1){setRunning(false);return 0;}return s-1;}),1000);return()=>clearInterval(t);},[running]);
+ const load=(nq:Question)=>{setQ(nq);setTrack(nq.track);setAnswer("");setFb(null);setAi(null);setAiMsg("");setLeft(nq.seconds);setRunning(false);setUsed(0);setSpeech("");window.scrollTo({top:0,behavior:"smooth"});};
+ const newQuestion=(t:Track=track)=>load(pick(QUESTIONS.filter(x=>x.track===t),q.id));
+ const chooseTarget=(name:string)=>{const t=TARGETS.find(x=>x.name===name)||TARGETS[0];setTarget(t);const pool=QUESTIONS.filter(x=>t.tracks.includes(x.track));load(pick(pool));};
+ const hear=()=>{try{const u=new SpeechSynthesisUtterance(q.q);u.rate=.95;speechSynthesis.cancel();speechSynthesis.speak(u);}catch{setSpeech("Hearing the question is not supported in this browser. Read it above.");}};
+ const speak=()=>{
+  const SR=(window as any).SpeechRecognition||(window as any).webkitSpeechRecognition;
+  if(!SR){setSpeech("Speaking is not supported in this browser. Type your answer below instead — that works fully.");return;}
+  if(listening){recRef.current?.stop();return;}
+  const rec=new SR();recRef.current=rec;rec.lang="en-NG";rec.interimResults=true;rec.continuous=true;
+  rec.onstart=()=>{setListening(true);setSpeech("Listening… speak now. Tap Stop when done.");};
+  rec.onresult=(e:any)=>{let final="";for(const r of e.results)if(r.isFinal)final+=r[0].transcript+" ";if(final)setAnswer(a=>(a+" "+final).trim());};
+  rec.onerror=(e:any)=>{setListening(false);setSpeech(e.error==="not-allowed"?"Microphone blocked. Allow microphone in Chrome site settings, or type below.":e.error==="no-speech"?"I heard nothing. Move closer and try again, or type below.":"Speaking stopped ("+e.error+"). Typing below works fully.");};
+  rec.onend=()=>setListening(false);
+  try{rec.start();}catch{setSpeech("Could not start the microphone. Type below instead.");}
+ };
+ const check=()=>{
+  const secs=used||(startedAt?Math.round((Date.now()-startedAt)/1000):0);
+  const f=scoreAnswer(answer,q,secs);setFb(f);setAi(null);setAiMsg("");
+  const a:Attempt={id:String(Date.now()),at:Date.now(),track:q.track,question:q.q,score:f.score,words:f.words};
+  const next=[a,...attempts].slice(0,100);setAttempts(next);try{localStorage.setItem("if-attempts",JSON.stringify(next));}catch{}
+  setTimeout(()=>document.getElementById("feedback")?.scrollIntoView({behavior:"smooth"}),80);
+ };
+ const askGemini=async()=>{
+  setAiBusy(true);setAiMsg("");
+  try{const r=await fetch("/api/feedback",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({question:q.q,answer,track:q.track})});
+   const d=await r.json().catch(()=>({}));
+   if(!r.ok)setAiMsg(d.error||"Gemini could not answer. The free checker still works.");else setAi(d);
+  }catch{setAiMsg("Could not reach Gemini. The free checker still works.");}
+  setAiBusy(false);
+ };
+ const followUp=(text:string)=>load({...q,id:"follow-"+Date.now(),q:text,checks:"Follow-up: go deeper with evidence",starters:["To be specific…","One example is…","The trade-off is…"],followUps:q.followUps});
+ // Mock
+ const[mockQs,setMockQs]=useState<Question[]>([]);const[mockI,setMockI]=useState(0);const[mockAns,setMockAns]=useState("");const[mockScores,setMockScores]=useState<{q:Question;score:number;fb:Feedback}[]>([]);const[mockLeft,setMockLeft]=useState(0);
+ useEffect(()=>{if(tab!=="Mock"||!mockQs.length||mockI>=mockQs.length)return;const t=setInterval(()=>setMockLeft(s=>Math.max(0,s-1)),1000);return()=>clearInterval(t);},[tab,mockQs,mockI]);
+ const startMock=()=>{const pool=[...QUESTIONS.filter(x=>target.tracks.includes(x.track))].sort(()=>Math.random()-.5);const seen=new Set<string>();const sel:Question[]=[];for(const x of pool){if(!seen.has(x.track)||sel.length>=target.tracks.length){sel.push(x);seen.add(x.track);}if(sel.length===5)break;}setMockQs(sel);setMockI(0);setMockScores([]);setMockAns("");setMockLeft(sel[0]?.seconds||90);};
+ const mockNext=()=>{const cur=mockQs[mockI];const f=scoreAnswer(mockAns,cur,cur.seconds-mockLeft);const scores=[...mockScores,{q:cur,score:f.score,fb:f}];setMockScores(scores);setMockAns("");const n=mockI+1;setMockI(n);if(n<mockQs.length)setMockLeft(mockQs[n].seconds);};
+ const filtered=useMemo(()=>QUESTIONS.filter(x=>(qTrack==="All"||x.track===qTrack)&&(x.q+" "+x.track).toLowerCase().includes(search.toLowerCase())),[search,qTrack]);
+ const avg=attempts.length?Math.round(attempts.reduce((a,b)=>a+b.score,0)/attempts.length):0;
+ const best=attempts.length?Math.max(...attempts.map(a=>a.score)):0;
+ const saveProfile=(p:any)=>{setProfile(p);try{localStorage.setItem("if-profile",JSON.stringify(p));}catch{}};
+ const words=answer.trim()?answer.trim().split(/\s+/).length:0;
 
-export default function Home() {
-  const [tab, setTab] = useState<Tab>("Practice");
-  const [role, setRole] = useState<string>("Frontend Developer");
-  const [level, setLevel] = useState("Student / Intern");
-  const [type, setType] = useState("General");
-  const [company, setCompany] = useState("Remote company");
-  const [question, setQuestion] = useState<Question>(QUESTIONS[0]);
-  const [answer, setAnswer] = useState("");
-  const [feedback, setFeedback] = useState<Feedback | null>(null);
-  const [aiText, setAiText] = useState(""); const [aiMsg, setAiMsg] = useState("");
-  const [attempts, setAttempts] = useState<Attempt[]>([]);
-  const [profile, setProfile] = useState({ role: "", level: "", skills: "", confidence: "", goal: "" });
-  const [search, setSearch] = useState(""); const [cat, setCat] = useState("All");
-  const [seconds, setSeconds] = useState(90); const [left, setLeft] = useState(90); const [running, setRunning] = useState(false);
-  const [listening, setListening] = useState(false);
-  const [mock, setMock] = useState<Question[] | null>(null); const [mockIdx, setMockIdx] = useState(0);
-  const [mockScores, setMockScores] = useState<number[]>([]); const [mockDone, setMockDone] = useState(false);
-  const recog = useRef<any>(null);
+ return <main className="wrap">
+  <header className="top"><div className="logo">IF</div><div><b>InterviewForge</b><small>Tap. Speak. Get hired.</small></div><span className="pill">{QUESTIONS.length} questions</span></header>
 
-  useEffect(() => { setAttempts(load("if-attempts", [])); setProfile(load("if-profile", profile)); }, []); // eslint-disable-line
-  useEffect(() => { if (attempts.length || localStorage.getItem("if-attempts")) localStorage.setItem("if-attempts", JSON.stringify(attempts)); }, [attempts]);
-  useEffect(() => { localStorage.setItem("if-profile", JSON.stringify(profile)); }, [profile]);
-  useEffect(() => {
-    if (!running) return;
-    const t = setInterval(() => setLeft((s) => { if (s <= 1) { setRunning(false); return 0; } return s - 1; }), 1000);
-    return () => clearInterval(t);
-  }, [running]);
+  {tab==="Practice"&&<section>
+   <div className="chips scroll">{TARGETS.map(t=><button key={t.name} className={target.name===t.name?"chip on":"chip"} onClick={()=>chooseTarget(t.name)}>{t.name}</button>)}</div>
+   <p className="muted small">{target.note} · fresh practice questions, never live test answers.</p>
+   <div className="chips scroll">{TRACKS.map(t=><button key={t} className={track===t?"chip on2":"chip"} onClick={()=>newQuestion(t)}>{t}</button>)}</div>
 
-  const pool = useMemo(() => QUESTIONS.filter((q) =>
-    (type === "General" || q.cat === type) && q.roles.includes(role)), [type, role]);
-  const bank = useMemo(() => QUESTIONS.filter((q) =>
-    (cat === "All" || q.cat === cat) &&
-    (q.q + q.cat).toLowerCase().includes(search.toLowerCase())), [cat, search]);
-  const avg = attempts.length ? Math.round(attempts.reduce((a, x) => a + x.score, 0) / attempts.length) : 0;
-  const best = attempts.length ? Math.max(...attempts.map((x) => x.score)) : 0;
-  const days = new Set(attempts.map((x) => new Date(x.at).toDateString())).size;
-
-  const pickQuestion = (q?: Question) => {
-    const list = pool.length ? pool : QUESTIONS;
-    setQuestion(q || list[Math.floor(Math.random() * list.length)]);
-    setAnswer(""); setFeedback(null); setAiText(""); setAiMsg(""); setLeft(seconds); setRunning(false);
-  };
-  const check = (saveIt = true) => {
-    const f = scoreAnswer(answer, role); setFeedback(f); setRunning(false);
-    if (saveIt && answer.trim()) setAttempts([{ id: crypto.randomUUID(), at: Date.now(), role, question: question.q, score: f.score, words: f.words }, ...attempts]);
-    return f;
-  };
-  const askAi = async () => {
-    setAiMsg("Asking AI…"); setAiText("");
-    try {
-      const r = await fetch("/api/feedback", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: question.q, answer, role }) });
-      const d = await r.json();
-      if (!r.ok) { setAiMsg(d.error || "AI feedback is not available yet. The free checker still works."); return; }
-      setAiMsg(`${d.provider} feedback:`); setAiText(d.text);
-    } catch { setAiMsg("AI feedback is not available yet. The free checker still works."); }
-  };
-  const speak = () => { try { const u = new SpeechSynthesisUtterance(question.q); u.rate = 0.95; speechSynthesis.cancel(); speechSynthesis.speak(u); } catch { /* not supported */ } };
-  const dictate = () => {
-    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SR) { setAiMsg("Voice typing is not supported in this browser. You can type, or use your keyboard microphone."); return; }
-    if (listening) { recog.current?.stop(); setListening(false); return; }
-    const r = new SR(); r.lang = "en-NG"; r.interimResults = false; recog.current = r;
-    r.onresult = (e: any) => setAnswer((a) => `${a} ${e.results[0][0].transcript}`.trim());
-    r.onend = () => setListening(false); r.onerror = () => setListening(false);
-    r.start(); setListening(true);
-  };
-  const startMock = () => {
-    const shuffled = [...QUESTIONS.filter((q) => q.roles.includes(role))].sort(() => Math.random() - 0.5).slice(0, 5);
-    setMock(shuffled); setMockIdx(0); setMockScores([]); setMockDone(false);
-    setQuestion(shuffled[0]); setAnswer(""); setFeedback(null); setLeft(seconds); setTab("Mock");
-  };
-  const mockNext = () => {
-    const f = check(); const scores = [...mockScores, f.score]; setMockScores(scores);
-    if (!mock || mockIdx + 1 >= mock.length) { setMockDone(true); return; }
-    setMockIdx(mockIdx + 1); setQuestion(mock[mockIdx + 1]); setAnswer(""); setFeedback(null); setLeft(seconds);
-  };
-  const toggleProfileSkill = (v: string) => {
-    const cur = profile.skills.split(",").map((x) => x.trim()).filter(Boolean);
-    const has = cur.some((x) => x.toLowerCase() === v.toLowerCase());
-    setProfile({ ...profile, skills: has ? cur.filter((x) => x.toLowerCase() !== v.toLowerCase()).join(", ") : [...cur, v].join(", ") });
-  };
-  const copySummary = async () => {
-    const text = `InterviewForge progress\nAttempts: ${attempts.length}\nAverage score: ${avg}/100\nBest score: ${best}/100\nPractice days: ${days}\nLatest: ${attempts.slice(0, 5).map((a) => `${a.score}/100 — ${a.question}`).join("\n")}`;
-    try { await navigator.clipboard.writeText(text); alert("Progress summary copied."); } catch { alert(text); }
-  };
-
-  const practiceCard = (inMock = false) => <>
-    <div className="qcard"><span className="cat">{question.cat} · {role} · {level}</span>
-      <h2>{question.q}</h2><p>What they are checking: {question.checks}</p>
-      <p style={{ marginTop: 8 }}><b style={{ color: "#ffd9a8" }}>Answer frame:</b> {question.frame}</p></div>
-    <div className="card">
-      <div className="row" style={{ justifyContent: "space-between" }}>
-        <span className={left <= 10 && running ? "timer low" : "timer"}>{Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")}</span>
-        <div className="row">
-          {[60, 90, 120].map((s) => <button key={s} className={seconds === s ? "chip on" : "chip"}
-            onClick={() => { setSeconds(s); setLeft(s); setRunning(false); }}>{s}s</button>)}
-        </div>
-      </div>
-      <div className="row" style={{ marginTop: 10 }}>
-        <button className="btn violet" onClick={() => { if (left === 0) setLeft(seconds); setRunning(!running); }}>{running ? "Pause timer" : "Start timer"}</button>
-        <button className="btn" onClick={speak}>🔊 Hear question</button>
-        <button className="btn" onClick={dictate}>{listening ? "■ Stop voice" : "🎙 Speak answer"}</button>
-        {!inMock && <button className="btn" onClick={() => pickQuestion()}>↻ New question</button>}
-      </div>
-      <label>Tap a starter — no typing stress</label>
-      <div className="chips">{STARTERS.map((s) => <button key={s} className="chip"
-        onClick={() => setAnswer((a) => (a ? `${a} ${s} ` : `${s} `))}>＋ {s}</button>)}</div>
-      <label>Your answer ({answer.trim() ? answer.trim().split(/\s+/).length : 0} words · aim 80–220)</label>
-      <textarea value={answer} onChange={(e) => setAnswer(e.target.value)}
-        placeholder="Speak or type here. Use one real example: situation, your action, result. Never invent experience." />
-      <div className="row" style={{ marginTop: 12 }}>
-        {inMock
-          ? <button className="btn primary" disabled={!answer.trim()} onClick={mockNext}>{mock && mockIdx + 1 >= mock.length ? "Finish mock ✓" : "Score & next →"}</button>
-          : <><button className="btn primary" disabled={!answer.trim()} onClick={() => check()}>Check my answer ✓</button>
-            <button className="btn violet" disabled={!answer.trim()} onClick={askAi}>Ask AI feedback</button></>}
-      </div>
-      {aiMsg && <p className="mut">{aiMsg}</p>}
-      {aiText && <div className="verdict violetbox" style={{ whiteSpace: "pre-wrap" }}>{aiText}</div>}
+   <article className="card qcard">
+    <div className="meta"><span>{q.track}</span><span>{q.difficulty}</span><span>{q.seconds}s</span></div>
+    <h1>{q.q}</h1>
+    <p className="checks">Interviewer checks: {q.checks}</p>
+    <div className="controls">
+     <button className="btn soft" onClick={hear}>🔊 Hear</button>
+     <button className={listening?"btn danger":"btn soft"} onClick={speak}>{listening?"■ Stop":"🎙 Speak"}</button>
+     <button className="btn soft" onClick={()=>{if(running){setUsed(Math.round((Date.now()-startedAt)/1000));setRunning(false);}else{setStartedAt(Date.now()-(q.seconds-left)*1000);setRunning(true);}}}>{running?"Pause":left<q.seconds?"Resume":"▶ Timer"} {fmt(left)}</button>
+     <button className="btn ghost" onClick={()=>newQuestion()}>↻ New</button>
     </div>
-    {feedback && !inMock && <FeedbackView f={feedback} />}
-  </>;
+    {speech&&<p className="notice">{speech}</p>}
+    <div className="chips">{q.starters.map(s=><button key={s} className="starter" onClick={()=>setAnswer(a=>(a?a.replace(/\s+$/,"")+" ":"")+s.replace(/…$/," "))}>+ {s}</button>)}</div>
+    <label className="label">Your answer <span>{words} words · aim ~{Math.round(q.seconds*1.7)}</span></label>
+    <textarea value={answer} onChange={e=>setAnswer(e.target.value)} onFocus={()=>setFocused(true)} onBlur={()=>setTimeout(()=>setFocused(false),150)} rows={6} placeholder="Speak or type here. Answer first, then one real example, then close."/>
+    <div className="actionbar"><button className="btn primary big" disabled={words<5} onClick={check}>Check my answer</button></div>
+   </article>
 
-  return <div>
-    <header className="hero">
-      <div className="brand"><span className="logo">◉</span>
-        <div><b>InterviewForge</b><small>AI interview practice</small></div>
-        <span className="free">Free checker</span></div>
-      <h1>Tap. Speak. <span>Get hired.</span></h1>
-      <p>Pick a role, answer out loud, and get honest STAR feedback in seconds. Suggestions everywhere, so typing is never the hard part.</p>
-      <div className="stats">
-        <div><b>{attempts.length}</b><small>answers practised</small></div>
-        <div><b>{avg || "—"}</b><small>average score</small></div>
-        <div><b>{best || "—"}</b><small>best score</small></div>
-      </div>
-    </header>
+   {fb&&<article className="card" id="feedback">
+    <div className="scoreRow"><div className="ring" style={{background:`conic-gradient(var(--vio) ${fb.score*3.6}deg,#e8e4fb 0)`}}><span>{fb.score}</span></div>
+    <div><h2>{fb.verdict}</h2><p className="muted">{fb.words} words · {fb.fillers} fillers{fb.pace?` · ${fb.pace} wpm`:""}</p></div></div>
+    {fb.parts.map(p=><div key={p.label} className="bar"><span>{p.label}<small>{p.note}</small></span><div><i style={{width:`${p.points/p.max*100}%`}}/></div><b>{p.points}/{p.max}</b></div>)}
+    <h3>What is good</h3><ul>{fb.strengths.map(s=><li key={s}>{s}</li>)}</ul>
+    <h3>Fix next</h3><ul>{fb.fixes.map(s=><li key={s}>{s}</li>)}</ul>
+    <h3>Stronger outline</h3><ol>{fb.outline.map(s=><li key={s}>{s}</li>)}</ol>
+    <button className="btn primary big" disabled={aiBusy} onClick={askGemini}>{aiBusy?"Asking Gemini…":"✦ Get Gemini feedback"}</button>
+    {aiMsg&&<p className="notice">{aiMsg}</p>}
+    {ai&&<div className="ai"><h3>Gemini{ai.score!==null?` · ${ai.score}/100`:""}</h3>
+      {ai.strengths.length>0&&<ul>{ai.strengths.map(s=><li key={s}>{s}</li>)}</ul>}
+      {ai.fixes.length>0&&<><b>Fix next</b><ul>{ai.fixes.map(s=><li key={s}>{s}</li>)}</ul></>}
+      {ai.improved&&<><b>Stronger version (your facts only)</b><p>{ai.improved}</p></>}
+      {ai.followUp&&<button className="btn soft" onClick={()=>followUp(ai.followUp)}>Answer follow-up: {ai.followUp}</button>}
+    </div>}
+    {!ai&&q.followUps[0]&&<button className="btn soft wide" onClick={()=>followUp(q.followUps[0])}>Interviewer follow-up: {q.followUps[0]}</button>}
+    <button className="btn ghost wide" onClick={()=>newQuestion()}>Next question →</button>
+   </article>}
+  </section>}
 
-    <main className="wrap">
-      {tab === "Practice" && <>
-        <div className="card"><b>1 · What interview are you preparing for?</b>
-          <label>Role — tap one</label><Chips items={ROLES} value={role} onPick={(v) => { setRole(v); }} />
-          <label>Your level</label><Chips items={LEVELS} value={level} onPick={setLevel} />
-          <label>Question type</label><Chips items={TYPES} value={type} onPick={setType} />
-          <label>Company type</label><Chips items={COMPANY_TYPES} value={company} onPick={setCompany} />
-          <div className="row" style={{ marginTop: 8 }}>
-            <button className="btn primary" onClick={() => pickQuestion()}>Give me a question →</button>
-            <button className="btn" onClick={startMock}>▶ 5-question mock</button>
-          </div>
-          <label>Popular questions — one tap</label>
-          <div className="chips">{POPULAR.map((p) => <button key={p} className="chip" onClick={() => {
-            const found = QUESTIONS.find((q) => q.q.toLowerCase().includes(p.replace("?", "").toLowerCase().slice(0, 18)));
-            if (found) pickQuestion(found);
-          }}>{p}</button>)}</div>
-        </div>
-        <b style={{ paddingLeft: 4 }}>2 · Answer it</b>
-        {practiceCard()}
-      </>}
+  {tab==="Questions"&&<section>
+   <h1 className="h">Question bank</h1>
+   <input className="search" list="qs" placeholder="Search questions or tracks…" value={search} onChange={e=>setSearch(e.target.value)}/>
+   <datalist id="qs">{QUESTIONS.map(x=><option key={x.id} value={x.q}/>)}{TRACKS.map(t=><option key={t} value={t}/>)}</datalist>
+   <div className="chips scroll">{["All",...TRACKS].map(t=><button key={t} className={qTrack===t?"chip on":"chip"} onClick={()=>setQTrack(t)}>{t}</button>)}</div>
+   <p className="muted small">{filtered.length} questions · tap one to practise it</p>
+   {filtered.map(x=><button key={x.id} className="qrow" onClick={()=>{load(x);setTab("Practice");}}><span><b>{x.q}</b><small>{x.track} · {x.difficulty} · {x.seconds}s · checks: {x.checks}</small></span><span>›</span></button>)}
+  </section>}
 
-      {tab === "Questions" && <>
-        <div className="card"><b>Question bank — {bank.length} shown</b>
-          <label>Search — tap or type</label>
-          <Suggest value={search} set={setSearch} items={QUESTIONS.map((q) => q.q)} placeholder="e.g. weakness, salary, pressure…" />
-          <label>Category</label>
-          <Chips items={["All", ...TYPES]} value={cat} onPick={setCat} />
-          <div className="cats" style={{ marginTop: 10 }}>
-            {TYPES.map((t) => <button key={t} onClick={() => setCat(t)}>{t}<br />
-              <small>{QUESTIONS.filter((q) => q.cat === t).length} questions</small></button>)}
-          </div>
-        </div>
-        {bank.map((q) => <div className="card" key={q.q}>
-          <span className="pill">{q.cat}</span>
-          <h3 style={{ margin: "8px 0" }}>{q.q}</h3>
-          <p className="mut" style={{ margin: "4px 0" }}><b>Checking:</b> {q.checks}</p>
-          <p className="mut" style={{ margin: "4px 0" }}><b>Frame:</b> {q.frame}</p>
-          <button className="btn primary" style={{ marginTop: 8 }} onClick={() => { pickQuestion(q); setTab("Practice"); }}>Practise this →</button>
-        </div>)}
-        {!bank.length && <div className="card">No questions match. Tap “All” above.</div>}
-      </>}
+  {tab==="Mock"&&<section>
+   <h1 className="h">Mock interview</h1>
+   <p className="muted">Real format: 5 questions for <b>{target.name}</b>, timer on, no hints, report at the end.</p>
+   <div className="chips scroll">{TARGETS.map(t=><button key={t.name} className={target.name===t.name?"chip on":"chip"} onClick={()=>setTarget(t)}>{t.name}</button>)}</div>
+   {!mockQs.length&&<button className="btn primary big" onClick={startMock}>Start 5-question mock</button>}
+   {mockQs.length>0&&mockI<mockQs.length&&<article className="card qcard">
+     <div className="meta"><span>Question {mockI+1} of {mockQs.length}</span><span>{mockQs[mockI].track}</span><span className={mockLeft<15?"red":""}>{fmt(mockLeft)}</span></div>
+     <div className="progress"><i style={{width:`${mockI/mockQs.length*100}%`}}/></div>
+     <h1>{mockQs[mockI].q}</h1>
+     <textarea value={mockAns} onChange={e=>setMockAns(e.target.value)} onFocus={()=>setFocused(true)} onBlur={()=>setTimeout(()=>setFocused(false),150)} rows={6} placeholder="Answer like the real thing. No hints here."/>
+     <div className="actionbar"><button className="btn primary big" onClick={mockNext}>{mockI===mockQs.length-1?"Finish mock":"Next question →"}</button></div>
+   </article>}
+   {mockQs.length>0&&mockI>=mockQs.length&&<article className="card">
+     <h2>Mock report · average {Math.round(mockScores.reduce((a,b)=>a+b.score,0)/Math.max(1,mockScores.length))}/100</h2>
+     {mockScores.map((m,i)=><div key={i} className="bar"><span>Q{i+1} {m.q.track}<small>{m.q.q}</small></span><div><i style={{width:`${m.score}%`}}/></div><b>{m.score}</b></div>)}
+     {(()=>{const weak=[...mockScores].sort((a,b)=>a.score-b.score)[0];return weak?<><h3>Next practice plan</h3><p>Weakest: <b>{weak.q.track}</b> ({weak.score}/100). {weak.fb.fixes[0]}</p><button className="btn primary big" onClick={()=>{load(pick(QUESTIONS.filter(x=>x.track===weak.q.track)));setTab("Practice");}}>Practise {weak.q.track} now</button></>:null;})()}
+     <button className="btn ghost wide" onClick={startMock}>New mock</button>
+   </article>}
+  </section>}
 
-      {tab === "Mock" && <>
-        {!mock && <div className="card"><b>Mock interview</b>
-          <p className="mut">5 questions for {role}, one after another, scored like the real thing. Use the timer and speak out loud.</p>
-          <label>Role</label><Chips items={ROLES} value={role} onPick={setRole} />
-          <button className="btn primary" onClick={startMock}>Start mock interview ▶</button></div>}
-        {mock && !mockDone && <>
-          <div className="card" style={{ marginBottom: 0 }}><b>Question {mockIdx + 1} of {mock.length}</b>
-            <div className="progressSteps">{mock.map((_, i) => <i key={i} className={i <= mockIdx ? "done" : ""} />)}</div>
-            <small>Scores so far: {mockScores.length ? mockScores.join(" · ") : "none yet"}</small></div>
-          {practiceCard(true)}
-        </>}
-        {mock && mockDone && <div className="card" style={{ textAlign: "center" }}>
-          <div className="scoreRing" style={{ ["--p" as string]: Math.round(mockScores.reduce((a, b) => a + b, 0) / Math.max(1, mockScores.length)) }}>
-            <div><span><b>{Math.round(mockScores.reduce((a, b) => a + b, 0) / Math.max(1, mockScores.length))}</b><br /><small>mock avg</small></span></div></div>
-          <h3>Mock complete</h3>
-          <p className="mut">Per question: {mockScores.map((s, i) => `Q${i + 1} ${s}`).join(" · ")}</p>
-          <p>{mockScores.every((s) => s >= 60) ? "Consistent. Now practise the same answers out loud until they feel natural."
-            : "Good start. Re-practise your lowest question first — that is where the marks are."}</p>
-          <div className="row" style={{ justifyContent: "center" }}>
-            <button className="btn primary" onClick={startMock}>New mock ▶</button>
-            <button className="btn" onClick={() => setTab("Progress")}>See progress ↗</button>
-          </div></div>}
-      </>}
+  {tab==="Progress"&&<section>
+   <h1 className="h">Your progress</h1>
+   <div className="stats"><div><b>{attempts.length}</b><span>attempts</span></div><div><b>{avg}</b><span>average</span></div><div><b>{best}</b><span>best</span></div></div>
+   {TRACKS.map(t=>{const a=attempts.filter(x=>x.track===t);if(!a.length)return null;const av=Math.round(a.reduce((s,x)=>s+x.score,0)/a.length);return <div key={t} className="bar"><span>{t}<small>{a.length} attempts</small></span><div><i style={{width:`${av}%`}}/></div><b>{av}</b></div>;})}
+   {!attempts.length&&<p className="muted">No attempts yet. Practise one question and your scores will show here, saved on this device.</p>}
+   {attempts.slice(0,10).map(a=><div key={a.id} className="qrow static"><span><b>{a.question}</b><small>{a.track} · {new Date(a.at).toLocaleDateString()}</small></span><b>{a.score}</b></div>)}
+   {attempts.length>0&&<button className="btn soft wide" onClick={()=>navigator.clipboard?.writeText(`InterviewForge: ${attempts.length} attempts, average ${avg}/100, best ${best}/100.`)}>Copy progress summary</button>}
+  </section>}
 
-      {tab === "Progress" && <>
-        <div className="card"><b>Your progress</b>
-          <div className="stats" style={{ marginTop: 14 }}>
-            <div style={{ background: "#f1edff" }}><b>{attempts.length}</b><small>attempts</small></div>
-            <div style={{ background: "#fff1e8" }}><b>{avg || "—"}</b><small>average</small></div>
-            <div style={{ background: "#ecfdf3" }}><b>{days}</b><small>practice days</small></div>
-          </div>
-          {attempts.length > 0 && <>
-            <label>Last 10 scores</label>
-            <div style={{ display: "flex", gap: 6, alignItems: "flex-end", height: 90 }}>
-              {[...attempts].slice(0, 10).reverse().map((a) => <div key={a.id} title={`${a.score}`}
-                style={{ flex: 1, height: `${Math.max(8, a.score)}%`, borderRadius: 8, background: "linear-gradient(180deg,#ff7a59,#6c4cf1)" }} />)}
-            </div>
-            <div className="row" style={{ marginTop: 14 }}>
-              <button className="btn" onClick={copySummary}>Copy progress summary</button>
-              <button className="btn" onClick={() => { if (confirm("Delete all practice history on this device?")) setAttempts([]); }}>Delete history</button>
-            </div>
-          </>}
-          {!attempts.length && <p className="mut">Nothing yet. Answer one question in Practice and your scores will appear here. Saved on this device only.</p>}
-        </div>
-        {attempts.slice(0, 20).map((a) => <div className="card" key={a.id} style={{ padding: "6px 20px" }}>
-          <div className="history"><span><b>{a.question}</b><br /><small>{a.role} · {new Date(a.at).toLocaleDateString()} · {a.words} words</small></span>
-            <b style={{ fontSize: 22 }}>{a.score}</b></div></div>)}
-      </>}
+  {tab==="Profile"&&<section>
+   <h1 className="h">Your profile</h1><p className="muted">Tap only. Saved on this device.</p>
+   <h3>Target</h3><div className="chips">{TARGETS.map(t=><button key={t.name} className={profile.target===t.name?"chip on":"chip"} onClick={()=>{saveProfile({...profile,target:t.name});chooseTarget(t.name);}}>{t.name}</button>)}</div>
+   <h3>Level</h3><div className="chips">{LEVELS.map(l=><button key={l} className={profile.level===l?"chip on":"chip"} onClick={()=>saveProfile({...profile,level:l})}>{l}</button>)}</div>
+   <h3>Skills</h3><div className="chips">{SKILLS.map(s=>{const on=profile.skills.includes(s);return <button key={s} className={on?"chip on2":"chip"} onClick={()=>saveProfile({...profile,skills:on?profile.skills.filter(x=>x!==s):[...profile.skills,s]})}>{on?"✓ ":""}{s}</button>;})}</div>
+   <p className="notice">Gemini feedback needs GEMINI_API_KEY added in Vercel Environment Variables by the site owner, then a redeploy. Until then the free checker works.</p>
+  </section>}
 
-      {tab === "Profile" && <div className="card"><b>Your profile</b>
-        <p className="mut">Tap to choose. Saved on this device — it helps you pick the right practice.</p>
-        <label>Target role</label><Chips items={ROLES} value={profile.role} onPick={(v) => { setProfile({ ...profile, role: v }); setRole(v); }} />
-        <label>Your level</label><Chips items={LEVELS} value={profile.level} onPick={(v) => setProfile({ ...profile, level: v })} />
-        <label>Your skills — tap all that are true</label><Chips items={SKILLS} value={profile.skills} onPick={toggleProfileSkill} />
-        <label>Confidence right now</label>
-        <Chips items={["Nervous", "Okay", "Confident", "Very confident"]} value={profile.confidence} onPick={(v) => setProfile({ ...profile, confidence: v })} />
-        <label>Interview coming up?</label>
-        <Chips items={["This week", "Next week", "This month", "Just practising"]} value={profile.goal} onPick={(v) => setProfile({ ...profile, goal: v })} />
-        <div className="verdict violetbox"><b>Your plan:</b> practise 3 answers a day for {profile.role || role}.
-          {profile.goal && profile.goal !== "Just practising" ? ` Interview ${profile.goal.toLowerCase()} — do one full mock every other day.` : " One mock a week keeps you sharp."}
-          {" "}Always use real examples. Never invent experience.</div>
-        <button className="btn primary" onClick={() => setTab("Practice")}>Start practising →</button>
-      </div>}
-    </main>
-
-    <nav className="bottomTabs" aria-label="Main">
-      {TABS.map((t) => <button key={t.id} className={tab === t.id ? "on" : ""} onClick={() => setTab(t.id)}>
-        <span className="tabIcon">{t.icon}</span><small>{t.id}</small></button>)}
-    </nav>
-  </div>;
+  {!focused&&<nav className="bottom">{(["Practice","Questions","Mock","Progress","Profile"] as Tab[]).map(t=><button key={t} className={tab===t?"on":""} onClick={()=>setTab(t)}><span>{t==="Practice"?"◎":t==="Questions"?"☰":t==="Mock"?"▶":t==="Progress"?"↗":"○"}</span>{t}</button>)}</nav>}
+ </main>;
 }
